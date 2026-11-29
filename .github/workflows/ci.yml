@@ -1,0 +1,96 @@
+name: CI and releases
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            platform: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            platform: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+      RUSTFLAGS: -C linker=rust-lld
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: '1.96.0'
+          targets: ${{ matrix.target }}
+          components: rustfmt
+      - run: cargo fmt --check
+      - name: Build and verify the example
+        run: |
+          cargo build --locked --release --target "$TARGET"
+          "target/$TARGET/release/cobertura-summary" examples/coverage.xml | diff -u examples/coverage.md -
+      - name: Package the executable and license notices
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Cargo.toml)
+          [[ "v$version" == "$GITHUB_REF_NAME" ]]
+          mkdir -p dist
+          tar -czf "dist/cobertura-summary-$PLATFORM.tar.gz" \
+            -C "target/$TARGET/release" cobertura-summary \
+            -C "$GITHUB_WORKSPACE" LICENSE THIRD-PARTY-LICENSES
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: bundle-*
+          path: dist
+          merge-multiple: true
+      - name: Release the verified Linux builds
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum cobertura-summary-linux-arm64.tar.gz cobertura-summary-linux-x64.tar.gz > SHA256SUMS
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "Cobertura Summary $GITHUB_REF_NAME" \
+              --notes "Cobertura XML to Markdown CLI and GitHub Action. The Linux ARM64 and x64 archives include license notices and their SHA-256 checksums are listed in SHA256SUMS."
+          fi
+          gh release upload "$GITHUB_REF_NAME" \
+            cobertura-summary-linux-arm64.tar.gz cobertura-summary-linux-x64.tar.gz SHA256SUMS --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false

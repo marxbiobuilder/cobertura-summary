@@ -1,0 +1,51 @@
+name: Cobertura Summary
+description: Turn a Cobertura XML report into a Markdown coverage summary using a prebuilt Rust executable.
+branding:
+  icon: bar-chart-2
+  color: blue
+inputs:
+  report:
+    description: Path to the Cobertura XML report.
+    required: true
+  output:
+    description: Path to the Markdown output file.
+    default: code-coverage-results.md
+runs:
+  using: composite
+  steps:
+    - name: Render coverage from the public release
+      shell: bash
+      env:
+        ACTION_DIR: ${{ github.action_path }}
+        COVERAGE_REPORT: ${{ inputs.report }}
+        COVERAGE_OUTPUT: ${{ inputs.output }}
+      run: |
+        set -euo pipefail
+        if [[ "$RUNNER_OS" != Linux ]]; then
+          echo "::error::Cobertura Summary supports Linux runners."
+          exit 1
+        fi
+        case "$RUNNER_ARCH" in
+          ARM64) platform=linux-arm64 ;;
+          X64) platform=linux-x64 ;;
+          *) echo "::error::Unsupported runner architecture: $RUNNER_ARCH"; exit 1 ;;
+        esac
+
+        version=$(sed -nE 's/^version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$ACTION_DIR/Cargo.toml")
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        [[ -f "$COVERAGE_REPORT" ]]
+        asset="cobertura-summary-$platform.tar.gz"
+        release="https://github.com/marxbiobuilder/cobertura-summary/releases/download/v$version"
+        scratch=$(mktemp -d)
+        trap 'rm -rf -- "$scratch"' EXIT
+        curl --fail --silent --show-error --location --retry 3 \
+          "$release/$asset" -o "$scratch/$asset"
+        curl --fail --silent --show-error --location --retry 3 \
+          "$release/SHA256SUMS" -o "$scratch/SHA256SUMS"
+        expected=$(awk -v name="$asset" '$2 == name { print $1 }' "$scratch/SHA256SUMS")
+        [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+        printf '%s  %s\n' "$expected" "$scratch/$asset" | sha256sum --check --status
+        tar -xOzf "$scratch/$asset" cobertura-summary > "$scratch/cobertura-summary"
+        chmod +x "$scratch/cobertura-summary"
+        "$scratch/cobertura-summary" "$COVERAGE_REPORT" > "$scratch/coverage.md"
+        tee -- "$COVERAGE_OUTPUT" < "$scratch/coverage.md"

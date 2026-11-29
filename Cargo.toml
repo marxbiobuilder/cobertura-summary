@@ -1,0 +1,10 @@
+[package]
+name = "cobertura-summary"
+version = "0.1.0"
+edition = "2021"
+description = "Render a Cobertura XML coverage report as a Markdown summary"
+license = "MIT"
+repository = "https://github.com/marxbiobuilder/cobertura-summary"
+
+[dependencies]
+roxmltree = "0.21.2"
